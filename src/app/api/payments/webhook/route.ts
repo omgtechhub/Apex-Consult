@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 
-import { settlePayment } from "@/lib/payments/settle";
+import { recordRefund, settlePayment } from "@/lib/payments/settle";
 import { verifyWebhookSignature } from "@/lib/payments/paystack";
 
 /**
@@ -34,6 +34,23 @@ const SETTLING_EVENTS = new Set([
   "transfer.success",
 ]);
 
+/**
+ * Events that move money BACK OUT.
+ * ----------------------------------------------------------------------------
+ * Added alongside the affiliate programme, and handled in a separate branch so
+ * the settlement path above is untouched.
+ *
+ * These matter more now than they did before. Previously a refund only meant
+ * our payment record was slightly stale — the money had already been handled
+ * on the Paystack dashboard. Now a payment can have earned somebody a
+ * commission, so a refund that goes unrecorded leaves a 10% liability standing
+ * against revenue that no longer exists.
+ *
+ * `refund.processed` is Paystack's completed-refund event; `charge.reversed`
+ * covers a reversal initiated on their side, including a chargeback.
+ */
+const REFUND_EVENTS = new Set(["refund.processed", "charge.reversed"]);
+
 export async function POST(request: NextRequest) {
   /**
    * The raw body, read as text before anything parses it.
@@ -53,7 +70,21 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Invalid signature" }, { status: 401 });
   }
 
-  let event: { event?: string; data?: { reference?: string } };
+  let event: {
+    event?: string;
+    data?: {
+      reference?: string;
+      amount?: number;
+      /**
+       * A refund event nests the charge it refunds under `transaction`, so the
+       * reference is one level deeper than on a charge event. Reading only
+       * `data.reference` would silently find nothing on every refund.
+       */
+      transaction?: { reference?: string };
+      merchant_note?: string;
+      customer_note?: string;
+    };
+  };
 
   try {
     event = JSON.parse(rawBody);
@@ -62,7 +93,32 @@ export async function POST(request: NextRequest) {
   }
 
   const name = event.event ?? "unknown";
-  const reference = event.data?.reference;
+  const reference = event.data?.reference ?? event.data?.transaction?.reference;
+
+  /* ---- Refunds and reversals --------------------------------------------- */
+
+  if (REFUND_EVENTS.has(name) && reference) {
+    try {
+      const note =
+        event.data?.merchant_note ??
+        event.data?.customer_note ??
+        `Paystack ${name}`;
+
+      const result = await recordRefund(
+        reference,
+        typeof event.data?.amount === "number" ? event.data.amount : null,
+        note,
+      );
+
+      // A reference we do not hold is acknowledged, not retried: Paystack can
+      // refund a transaction that was never recorded here, and retrying will
+      // never make it exist.
+      return NextResponse.json({ received: true, refunded: result.ok });
+    } catch (error) {
+      console.error(`[payments] refund webhook ${name} failed for ${reference}:`, error);
+      return NextResponse.json({ error: "Refund handling failed" }, { status: 500 });
+    }
+  }
 
   if (!SETTLING_EVENTS.has(name) || !reference) {
     // Verified, but not ours to act on. Acknowledged so it is not retried.

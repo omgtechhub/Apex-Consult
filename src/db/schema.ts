@@ -9,6 +9,7 @@ import {
   serial,
   uuid,
   jsonb,
+  index,
 } from "drizzle-orm/pg-core";
 
 // ─── Contacts / Leads ─────────────────────────────────────────────────────────
@@ -316,6 +317,456 @@ export const payments = pgTable("payments", {
   /** True only when the gateway itself confirmed the money moved. */
   paidAt: timestamp("paid_at"),
 
+  /* ------------------------------------------------------------------------
+     Affiliate attribution and offline settlement.
+     ------------------------------------------------------------------------
+     Added by the affiliate programme. Every column here is NULLABLE with no
+     default, so the existing checkout writes exactly the rows it always wrote
+     and every historic payment stays valid unchanged.
+
+     Attribution is stamped onto the payment at initialise time rather than
+     looked up when a commission is calculated. The referral cookie exists in
+     the browser that started the checkout; by the time Paystack's webhook
+     arrives there is no browser and no cookie, so the link has to be captured
+     while it is still observable.
+     ------------------------------------------------------------------------ */
+
+  /** The affiliate credited with this payment, if any. */
+  affiliateId: uuid("affiliate_id").references(() => affiliates.id, {
+    onDelete: "set null",
+  }),
+  /** Which attribution window produced that credit. */
+  referralAttributionId: uuid("referral_attribution_id"),
+  /** "cookie" | "email" | "admin" — how the link was established. */
+  attributionSource: varchar("attribution_source", { length: 32 }),
+
+  /**
+   * Offline payments: money that arrived by bank transfer after a WhatsApp
+   * conversation. `provider` is "offline" for these, and they are the one
+   * class of payment the gateway cannot vouch for — so a human does, and the
+   * two staff ids below record which human.
+   */
+  offlineMethod: varchar("offline_method", { length: 32 }),
+  /** The teller number, transfer reference or screenshot id the client gave. */
+  evidenceRef: varchar("evidence_ref", { length: 255 }),
+  recordedBy: uuid("recorded_by").references(() => users.id, { onDelete: "set null" }),
+  /**
+   * Set only by an admin confirming the money is genuinely in the bank.
+   * Until this is set an offline payment stays `pending` and earns nothing —
+   * this column IS the "require administrator verification" rule.
+   */
+  verifiedBy: uuid("verified_by").references(() => users.id, { onDelete: "set null" }),
+  verifiedAt: timestamp("verified_at"),
+
+  /** Set when the money goes back out: a refund, chargeback or reversal. */
+  refundedAt: timestamp("refunded_at"),
+  refundedAmountSubunit: integer("refunded_amount_subunit"),
+  refundReason: text("refund_reason"),
+
   createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+/* ==========================================================================
+   Affiliate programme
+   --------------------------------------------------------------------------
+   A referral partner introduces a prospective client, and earns a percentage
+   of what that client actually pays. Everything below exists to answer one
+   question defensibly: "which verified payment earned this commission?"
+
+   Four principles run through the whole module.
+
+   1. MONEY IS INTEGER KOBO, never a float and never `decimal`. The same rule
+      the `payments` table above already follows, for the same reason: the
+      figure stored here has to agree with Paystack's figure byte for byte.
+
+   2. RATES ARE BASIS POINTS. 10% is `1000`, not `0.1`. A percentage held as a
+      float accumulates error the moment it is multiplied, and the whole point
+      of a commission ledger is that it reconciles exactly.
+
+   3. ONE COMMISSION PER PAYMENT, enforced by a UNIQUE constraint on
+      `affiliate_commissions.payment_id` rather than by an application check.
+      Two concurrent webhook deliveries for the same reference is the normal
+      case, not the exotic one; only the database can actually serialise that.
+
+   4. THE LEDGER IS APPEND-ONLY and is the single source of truth for a
+      balance. No column anywhere caches "current balance" — a cached balance
+      and a ledger that disagree is unauditable, and the ledger is the half you
+      can prove.
+   ========================================================================== */
+
+// ─── Affiliates ───────────────────────────────────────────────────────────────
+// A separate table from `users` and from `clients`, for the reason stated on
+// `clients` above: three different lifecycles behind one role flag is how an
+// affiliate eventually ends up one bad query away from the admin area.
+export const affiliates = pgTable(
+  "affiliates",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+
+    name: varchar("name", { length: 255 }).notNull(),
+    email: varchar("email", { length: 255 }).notNull().unique(),
+    /** scrypt hash as `salt:derivedKey` hex — the same format as `users`. */
+    passwordHash: text("password_hash").notNull(),
+    phone: varchar("phone", { length: 50 }),
+
+    /**
+     * The public referral code, e.g. `ALT1025`. Unique and immutable once
+     * issued: it is printed in bios and pasted into WhatsApp statuses, so
+     * reissuing one would silently break links already in circulation.
+     */
+    referralCode: varchar("referral_code", { length: 32 }).notNull().unique(),
+
+    /** "pending" | "approved" | "rejected" | "suspended" */
+    status: varchar("status", { length: 32 }).notNull().default("pending"),
+
+    /**
+     * Per-affiliate commission rate in basis points. Null means "use the
+     * programme default" (see `affiliate_settings`), so raising the default
+     * lifts everyone who was never given a bespoke rate, which is the
+     * behaviour an operator expects.
+     */
+    commissionRateBps: integer("commission_rate_bps"),
+
+    /* Application answers — what the admin reviews before approving. */
+    audience: text("audience"),
+    promotionPlan: text("promotion_plan"),
+    website: varchar("website", { length: 500 }),
+
+    /* Payout destination. Nigerian bank accounts; manual transfers for now. */
+    bankName: varchar("bank_name", { length: 255 }),
+    bankAccountName: varchar("bank_account_name", { length: 255 }),
+    bankAccountNumber: varchar("bank_account_number", { length: 32 }),
+
+    /** Staff-only. Never shown to the affiliate. */
+    adminNote: text("admin_note"),
+    /** Shown to the affiliate on a rejection or suspension, so they know why. */
+    statusReason: text("status_reason"),
+
+    reviewedBy: uuid("reviewed_by").references(() => users.id, { onDelete: "set null" }),
+    reviewedAt: timestamp("reviewed_at"),
+
+    /** Acceptance of the programme terms, recorded at registration. */
+    termsAcceptedAt: timestamp("terms_accepted_at"),
+
+    /**
+     * The network the application arrived from, salted and hashed — never the
+     * IP itself, exactly as `referral_clicks.ip_hash`.
+     *
+     * The automated screen reads it to notice a burst of applications from one
+     * connection, which is the shape of a commission farm and the one signal
+     * the application text cannot carry. Never displayed.
+     */
+    signupIpHash: varchar("signup_ip_hash", { length: 64 }),
+
+    lastLoginAt: timestamp("last_login_at"),
+    createdAt: timestamp("created_at").defaultNow(),
+    updatedAt: timestamp("updated_at").defaultNow(),
+  },
+  (t) => [
+    index("affiliates_status_idx").on(t.status),
+    index("affiliates_referral_code_idx").on(t.referralCode),
+    // Backs the automated screen's velocity check and the pending sweep.
+    index("affiliates_signup_ip_idx").on(t.signupIpHash, t.createdAt),
+    index("affiliates_status_created_idx").on(t.status, t.createdAt),
+  ],
+);
+
+// ─── Affiliate sessions ───────────────────────────────────────────────────────
+// Server-side, like staff sessions: suspending an affiliate has to lock them
+// out on their very next request, which a self-contained token cannot do.
+export const affiliateSessions = pgTable(
+  "affiliate_sessions",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    affiliateId: uuid("affiliate_id")
+      .notNull()
+      .references(() => affiliates.id, { onDelete: "cascade" }),
+    /** SHA-256 of the cookie value. A DB dump must not yield live cookies. */
+    tokenHash: text("token_hash").notNull().unique(),
+    userAgent: text("user_agent"),
+    createdAt: timestamp("created_at").defaultNow(),
+    expiresAt: timestamp("expires_at").notNull(),
+  },
+  (t) => [index("affiliate_sessions_affiliate_idx").on(t.affiliateId)],
+);
+
+// ─── Referral clicks ──────────────────────────────────────────────────────────
+// One row per arrival on a referral link. Deliberately NOT the attribution
+// record: a click is traffic, an attribution is a relationship, and conflating
+// them makes "clicks" and "referred people" the same number, which they are not.
+export const referralClicks = pgTable(
+  "referral_clicks",
+  {
+    id: serial("id").primaryKey(),
+    affiliateId: uuid("affiliate_id")
+      .notNull()
+      .references(() => affiliates.id, { onDelete: "cascade" }),
+    /** Recorded verbatim, so a click on a since-changed code still reconciles. */
+    referralCode: varchar("referral_code", { length: 32 }).notNull(),
+    /** The attribution this click belongs to, once one exists. */
+    attributionId: uuid("attribution_id"),
+    landingPath: varchar("landing_path", { length: 500 }),
+    /** Host only, never the full referring URL — that can carry private data. */
+    referrerHost: varchar("referrer_host", { length: 255 }),
+    /**
+     * SHA-256 of the IP with a server-side salt, never the IP itself.
+     * Enough to spot one machine inflating a click count; not personal data
+     * sitting in a table the whole admin team can read.
+     */
+    ipHash: varchar("ip_hash", { length: 64 }),
+    userAgent: text("user_agent"),
+    /** False when the click was folded into an existing visitor's attribution. */
+    isUnique: boolean("is_unique").notNull().default(true),
+    createdAt: timestamp("created_at").defaultNow(),
+  },
+  (t) => [
+    index("referral_clicks_affiliate_idx").on(t.affiliateId, t.createdAt),
+    index("referral_clicks_attribution_idx").on(t.attributionId),
+  ],
+);
+
+// ─── Referral attributions ────────────────────────────────────────────────────
+// The relationship between one visitor and one affiliate, for a bounded window.
+export const referralAttributions = pgTable(
+  "referral_attributions",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    affiliateId: uuid("affiliate_id")
+      .notNull()
+      .references(() => affiliates.id, { onDelete: "cascade" }),
+
+    /**
+     * The opaque id held in the visitor's HTTP-only cookie. Random, so it
+     * reveals nothing; unique, so a cookie identifies exactly one attribution.
+     */
+    visitorToken: varchar("visitor_token", { length: 64 }).notNull().unique(),
+
+    /**
+     * The human-quotable reference, e.g. `ENQ-7K3QB9`. This is what goes into
+     * the prefilled WhatsApp message, which is how a conversation that happens
+     * entirely off-site still lands against the right affiliate.
+     */
+    enquiryRef: varchar("enquiry_ref", { length: 32 }).notNull().unique(),
+
+    /**
+     * End of the attribution window — 30 days from the most recent click.
+     * Stored rather than computed so the window length can change without
+     * retroactively re-attributing or un-attributing historic conversions.
+     */
+    expiresAt: timestamp("expires_at").notNull(),
+
+    landingPath: varchar("landing_path", { length: 500 }),
+    referrerHost: varchar("referrer_host", { length: 255 }),
+    clickCount: integer("click_count").notNull().default(1),
+
+    /* How the lead identified themselves. Any of these links later payments. */
+    clientName: varchar("client_name", { length: 255 }),
+    clientEmail: varchar("client_email", { length: 255 }),
+    clientPhone: varchar("client_phone", { length: 50 }),
+
+    /** Set when an admin ties this enquiry to a real client record. */
+    clientId: uuid("client_id").references(() => clients.id, { onDelete: "set null" }),
+    linkedBy: uuid("linked_by").references(() => users.id, { onDelete: "set null" }),
+    linkedAt: timestamp("linked_at"),
+
+    whatsappClicks: integer("whatsapp_clicks").notNull().default(0),
+    lastEnquiryAt: timestamp("last_enquiry_at"),
+    /** "whatsapp" | "contact" | "booking" | "payment" — the latest touch. */
+    lastEnquiryChannel: varchar("last_enquiry_channel", { length: 32 }),
+
+    /** "active" | "converted" — set once a verified payment lands against it. */
+    status: varchar("status", { length: 32 }).notNull().default("active"),
+    convertedAt: timestamp("converted_at"),
+
+    adminNote: text("admin_note"),
+    createdAt: timestamp("created_at").defaultNow(),
+    updatedAt: timestamp("updated_at").defaultNow(),
+  },
+  (t) => [
+    index("referral_attributions_affiliate_idx").on(t.affiliateId, t.createdAt),
+    // Drives the email fallback match in `attributeByEmail()` — a client who
+    // arrived via a referral weeks ago and pays from a different device.
+    index("referral_attributions_client_email_idx").on(t.clientEmail),
+    index("referral_attributions_status_idx").on(t.status),
+  ],
+);
+
+// ─── Commissions ──────────────────────────────────────────────────────────────
+export const affiliateCommissions = pgTable(
+  "affiliate_commissions",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    affiliateId: uuid("affiliate_id")
+      .notNull()
+      .references(() => affiliates.id, { onDelete: "cascade" }),
+
+    /**
+     * UNIQUE — this is the duplicate-commission guard, and it is a database
+     * constraint on purpose. Paystack retries webhooks; the callback page and
+     * the webhook both settle the same reference; an admin can re-verify an
+     * offline payment. Every one of those paths calls the same insert, and the
+     * constraint is what makes the second one a no-op instead of a second
+     * payout. An `if (already exists)` check in application code loses that
+     * race, because two requests can both pass the check before either writes.
+     */
+    paymentId: uuid("payment_id")
+      .notNull()
+      .unique()
+      .references(() => payments.id, { onDelete: "cascade" }),
+
+    attributionId: uuid("attribution_id").references(() => referralAttributions.id, {
+      onDelete: "set null",
+    }),
+
+    /**
+     * The rate actually applied, snapshotted. Reading the affiliate's current
+     * rate when displaying an old commission would silently restate history
+     * every time the rate changed.
+     */
+    rateBps: integer("rate_bps").notNull(),
+
+    /** The verified payment amount this was calculated from, in kobo. */
+    eligibleAmountSubunit: integer("eligible_amount_subunit").notNull(),
+    /** The commission itself, in kobo: floor(eligible × rateBps / 10000). */
+    amountSubunit: integer("amount_subunit").notNull(),
+    currency: varchar("currency", { length: 8 }).notNull().default("NGN"),
+
+    /**
+     * "pending" | "approved" | "paid" | "reversed".
+     *
+     * `pending` on creation even though the payment is already verified: the
+     * payment being real and the commission being *owed* are two different
+     * claims, and a human signs off the second one. Only `approved` credits
+     * the ledger.
+     */
+    status: varchar("status", { length: 32 }).notNull().default("pending"),
+
+    /** "paystack" | "offline" — which rail the underlying money arrived on. */
+    source: varchar("source", { length: 32 }).notNull().default("paystack"),
+    /** Copied from the payment so a commission row reads on its own. */
+    paymentReference: varchar("payment_reference", { length: 100 }),
+    milestone: varchar("milestone", { length: 32 }),
+
+    approvedBy: uuid("approved_by").references(() => users.id, { onDelete: "set null" }),
+    approvedAt: timestamp("approved_at"),
+
+    /** Set when the commission is settled by a withdrawal. */
+    withdrawalId: uuid("withdrawal_id"),
+
+    reversedBy: uuid("reversed_by").references(() => users.id, { onDelete: "set null" }),
+    reversedAt: timestamp("reversed_at"),
+    reversalReason: text("reversal_reason"),
+
+    createdAt: timestamp("created_at").defaultNow(),
+    updatedAt: timestamp("updated_at").defaultNow(),
+  },
+  (t) => [
+    index("affiliate_commissions_affiliate_idx").on(t.affiliateId, t.createdAt),
+    index("affiliate_commissions_status_idx").on(t.status),
+    index("affiliate_commissions_withdrawal_idx").on(t.withdrawalId),
+  ],
+);
+
+// ─── Withdrawals ──────────────────────────────────────────────────────────────
+export const affiliateWithdrawals = pgTable(
+  "affiliate_withdrawals",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    affiliateId: uuid("affiliate_id")
+      .notNull()
+      .references(() => affiliates.id, { onDelete: "cascade" }),
+
+    amountSubunit: integer("amount_subunit").notNull(),
+    currency: varchar("currency", { length: 8 }).notNull().default("NGN"),
+
+    /** "requested" | "approved" | "rejected" | "paid" | "cancelled" */
+    status: varchar("status", { length: 32 }).notNull().default("requested"),
+
+    /**
+     * The bank details AS THEY WERE when the request was made. Joining to the
+     * affiliate's current details would rewrite the record of where money was
+     * actually sent as soon as they edited their account — exactly the field a
+     * payout dispute turns on.
+     */
+    bankName: varchar("bank_name", { length: 255 }).notNull(),
+    bankAccountName: varchar("bank_account_name", { length: 255 }).notNull(),
+    bankAccountNumber: varchar("bank_account_number", { length: 32 }).notNull(),
+
+    requestedAt: timestamp("requested_at").defaultNow(),
+    reviewedBy: uuid("reviewed_by").references(() => users.id, { onDelete: "set null" }),
+    reviewedAt: timestamp("reviewed_at"),
+    rejectionReason: text("rejection_reason"),
+
+    /** The bank's own transfer reference, typed in by the admin who sent it. */
+    transferReference: varchar("transfer_reference", { length: 100 }),
+    paidBy: uuid("paid_by").references(() => users.id, { onDelete: "set null" }),
+    paidAt: timestamp("paid_at"),
+    adminNote: text("admin_note"),
+
+    createdAt: timestamp("created_at").defaultNow(),
+    updatedAt: timestamp("updated_at").defaultNow(),
+  },
+  (t) => [
+    index("affiliate_withdrawals_affiliate_idx").on(t.affiliateId, t.requestedAt),
+    index("affiliate_withdrawals_status_idx").on(t.status),
+  ],
+);
+
+// ─── Ledger ───────────────────────────────────────────────────────────────────
+// Append-only. The ONLY source of truth for an affiliate's balance.
+//
+// Nothing updates or deletes a row here; a correction is another row with the
+// opposite sign. `SUM(amount_subunit)` is therefore both the current balance
+// and a complete explanation of how it got there, which is what makes the
+// programme auditable without a reconciliation script.
+export const affiliateLedger = pgTable(
+  "affiliate_ledger",
+  {
+    id: serial("id").primaryKey(),
+    affiliateId: uuid("affiliate_id")
+      .notNull()
+      .references(() => affiliates.id, { onDelete: "cascade" }),
+
+    /**
+     * "commission"           credit, when a commission is approved
+     * "commission-reversal"  debit, when an approved commission is reversed
+     * "withdrawal-hold"      debit, the moment a withdrawal is requested
+     * "withdrawal-release"   credit, when that request is rejected or cancelled
+     * "adjustment"           either, a manual correction by an admin
+     */
+    entryType: varchar("entry_type", { length: 32 }).notNull(),
+
+    /**
+     * SIGNED kobo: positive credits the affiliate, negative debits them.
+     * A withdrawal is debited at *request* time, not at payout time — that is
+     * what stops two simultaneous requests from spending the same balance.
+     */
+    amountSubunit: integer("amount_subunit").notNull(),
+    currency: varchar("currency", { length: 8 }).notNull().default("NGN"),
+
+    /** "commission" | "withdrawal" | "manual" */
+    sourceType: varchar("source_type", { length: 32 }).notNull(),
+    sourceId: varchar("source_id", { length: 100 }),
+
+    note: text("note"),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at").defaultNow(),
+  },
+  (t) => [
+    index("affiliate_ledger_affiliate_idx").on(t.affiliateId, t.createdAt),
+    index("affiliate_ledger_source_idx").on(t.sourceType, t.sourceId),
+  ],
+);
+
+// ─── Programme settings ───────────────────────────────────────────────────────
+// A key/value table rather than columns, because these are *programme* knobs
+// with no natural owning row, and adding the next one should not be a
+// migration. Values are text and parsed at the read site; the set of keys and
+// their types live in `src/lib/affiliate/settings.ts`.
+export const affiliateSettings = pgTable("affiliate_settings", {
+  key: varchar("key", { length: 64 }).primaryKey(),
+  value: text("value").notNull(),
+  updatedBy: uuid("updated_by").references(() => users.id, { onDelete: "set null" }),
   updatedAt: timestamp("updated_at").defaultNow(),
 });

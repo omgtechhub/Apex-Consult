@@ -1198,3 +1198,74 @@ html.lenis body {
     scroll-behavior: smooth;
   }
 }
+
+/* ==========================================================================
+   Affiliate tables — stacked rows on a phone, a real table everywhere else
+   --------------------------------------------------------------------------
+   The markup stays a semantic <table> at every width (see
+   src/components/affiliate/Primitives.tsx). Below `sm` the rows are stacked
+   into cards and each cell grows its own label from `data-label`, so a value
+   on a 390px screen is never an unlabelled number in a column whose heading
+   has scrolled away.
+
+   WHY NOT `overflow-x: auto`
+   A horizontally scrolling table hides columns behind a gesture most people
+   never try, and on this site the hidden column is routinely the amount.
+
+   WHY NOT `display: block` ON THE ROWS ALONE
+   That is the common recipe and it silently destroys the table semantics:
+   a screen reader stops announcing "row 3, amount, ₦4,500" and reads a flat
+   run of numbers. Keeping the table role and adding the labels in CSS means
+   the mobile layout is a presentation change only.
+
+   The `::before` is the label. It is generated content, so it is not in the
+   accessibility tree — which is correct here, because the real <th> is still
+   associated with the cell and would otherwise be announced twice.
+   ========================================================================== */
+
+@media (max-width: 639px) {
+  .affiliate-table tbody tr {
+    display: block;
+    padding: 0.875rem 0;
+  }
+
+  .affiliate-table tbody td {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 1rem;
+    padding-block: 0.3125rem;
+  }
+
+  .affiliate-table tbody td::before {
+    content: attr(data-label);
+    flex: 0 0 auto;
+    font-size: 0.6875rem;
+    font-weight: 500;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--color-ink-500);
+  }
+
+  /* A cell with no label — an actions cell — gets the full width rather than
+     an empty gutter where the label would have been. */
+  .affiliate-table tbody td[data-label=""]::before,
+  .affiliate-table tbody td:not([data-label])::before {
+    content: none;
+  }
+
+  /* The value side aligns right, so a stacked row still reads as a pair of
+     columns rather than as centred text. */
+  .affiliate-table tbody td > * {
+    text-align: right;
+  }
+}
+
+/* Zebra striping from `sm` up. Deliberately NOT applied to the stacked mobile
+   layout, where the row separators already do the grouping and a tint would
+   fight the card edges. */
+@media (min-width: 640px) {
+  .affiliate-table tbody tr:nth-child(even) {
+    background-color: color-mix(in srgb, var(--color-ink-100) 45%, transparent);
+  }
+}

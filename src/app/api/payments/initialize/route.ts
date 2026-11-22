@@ -11,6 +11,7 @@ import {
   toSubunit,
 } from "@/lib/payments/paystack";
 import { callbackUrl, resolveOrigin } from "@/lib/site-url";
+import { resolvePaymentAttribution } from "@/lib/affiliate/payment-link";
 
 /**
  * Starts a Paystack checkout.
@@ -74,6 +75,25 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Invalid amount" }, { status: 422 });
   }
 
+  /**
+   * Referral attribution, stamped onto the payment before checkout starts.
+   * --------------------------------------------------------------------------
+   * WHY HERE AND NOT LATER
+   *
+   * The referral cookie lives in the browser that is starting this checkout.
+   * By the time Paystack's webhook confirms the payment there is no browser
+   * and no cookie — so if the link is not captured now, it cannot be
+   * recovered. This is the only moment at which the relationship is visible.
+   *
+   * It is wrapped so that nothing about the affiliate programme can prevent a
+   * payment. A broken referral costs the business a commission calculation; a
+   * failed checkout costs it the sale.
+   */
+  const attribution = await resolvePaymentAttribution({
+    email: input.email,
+    phone: input.phone || null,
+  });
+
   try {
     await db.insert(payments).values({
       reference,
@@ -89,6 +109,11 @@ export async function POST(request: NextRequest) {
       amountSubunit,
       currency: "NGN",
       status: "pending",
+      // All three are null for an ordinary, non-referred payment, which is the
+      // row this insert has always written.
+      affiliateId: attribution?.affiliateId ?? null,
+      referralAttributionId: attribution?.attributionId ?? null,
+      attributionSource: attribution?.source ?? null,
     });
   } catch (error) {
     console.error("[payments] could not record the pending payment:", error);

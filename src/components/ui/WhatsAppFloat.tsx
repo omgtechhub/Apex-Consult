@@ -5,6 +5,18 @@ import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { X } from "lucide-react";
 import { WhatsAppIcon } from "./WhatsAppIcon";
 import { duration, ease, spring, stagger } from "@/lib/motion";
+import {
+  reportEnquiry,
+  useEnquiryRef,
+  whatsAppReferralLink,
+} from "@/lib/affiliate/useEnquiryRef";
+
+/**
+ * The number this widget messages. Previously repeated as a literal in three
+ * href strings in this file, which is how two of them end up out of step with
+ * the third after a number change.
+ */
+const WHATSAPP_URL = "https://wa.me/2347084321204";
 
 const quickTopics = ["Project Writing", "Study Abroad", "Data Analysis", "Proofreading"];
 
@@ -12,6 +24,21 @@ export function WhatsAppFloat() {
   const [isOpen, setIsOpen] = useState(false);
   const [visible, setVisible] = useState(false);
   const prefersReduced = useReducedMotion() ?? false;
+
+  /**
+   * Referral attribution for the WhatsApp path.
+   *
+   * For the overwhelming majority of visitors this is `null` and this widget
+   * behaves exactly as it did before: one cookie read on mount, no state
+   * change, no re-render, no request.
+   *
+   * For a visitor who arrived on an affiliate link it is their enquiry
+   * reference, which gets appended to the prefilled message. That is what lets
+   * a conversation that happens entirely inside WhatsApp still be credited to
+   * the affiliate who sent them — the admin records the eventual bank
+   * transfer against this reference.
+   */
+  const enquiryRef = useEnquiryRef();
 
   useEffect(() => {
     const timer = setTimeout(() => setVisible(true), 3000);
@@ -113,7 +140,12 @@ export function WhatsAppFloat() {
                 {quickTopics.map((quick) => (
                   <motion.a
                     key={quick}
-                    href={`https://wa.me/2347084321204?text=Hello!%20I%20need%20help%20with%20${encodeURIComponent(quick)}`}
+                    href={whatsAppReferralLink(
+                      WHATSAPP_URL,
+                      `Hello! I need help with ${quick}`,
+                      enquiryRef,
+                    )}
+                    onClick={() => reportEnquiry("whatsapp", enquiryRef)}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="text-xs px-2.5 py-1 border border-[#25D366]/40 text-[#25D366] rounded-full hover:bg-[#25D366]/10 transition-colors"
@@ -134,7 +166,12 @@ export function WhatsAppFloat() {
             {/* Input */}
             <div className="px-4 pb-4">
               <motion.a
-                href="https://wa.me/2347084321204?text=Hello%20Altivance%20Academic%20Consultancy!%20I%20need%20academic%20help."
+                href={whatsAppReferralLink(
+                  WHATSAPP_URL,
+                  "Hello Altivance Academic Consultancy! I need academic help.",
+                  enquiryRef,
+                )}
+                onClick={() => reportEnquiry("whatsapp", enquiryRef)}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="flex items-center justify-center gap-2 w-full py-3 bg-[#25D366] text-white text-sm font-semibold rounded-xl hover:bg-[#20ba5a] transition-colors"

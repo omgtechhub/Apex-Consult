@@ -156,13 +156,49 @@ export const ADMIN_ONLY = [
   "moderate-testimonials",
   "manage-staff",
   "view-activity",
+  /**
+   * Affiliate programme capabilities — all admin-only, deliberately.
+   *
+   * `manage-affiliates` approves, rejects and suspends partner accounts and
+   * sets their commission rates. `verify-payments` confirms that an offline
+   * bank transfer actually arrived, and `manage-payouts` approves withdrawals
+   * and records completed transfers. Each one of the three can cause money to
+   * leave the business, so none of them belongs to a consultant.
+   *
+   * A consultant CAN record an offline payment — see `can()` below — because
+   * they are the person the client messages, and making them wait for an admin
+   * to type in a transfer they were just told about would mean it goes
+   * unrecorded. What they cannot do is confirm it. That split is the whole
+   * control on the offline path: the person who hears about the money is not
+   * the person who vouches for it.
+   */
+  "manage-affiliates",
+  "verify-payments",
+  "manage-payouts",
 ] as const;
 
-export type Capability = (typeof ADMIN_ONLY)[number] | "manage-posts" | "handle-threads";
+export type Capability =
+  | (typeof ADMIN_ONLY)[number]
+  | "manage-posts"
+  | "handle-threads"
+  /**
+   * Recording an offline payment, as distinct from verifying one. A
+   * consultant may do this; only an admin may confirm it. See the note on
+   * the affiliate entries in `ADMIN_ONLY`.
+   */
+  | "record-payments";
+
+/** What a consultant may do. Everything else is admin-only by definition. */
+const CONSULTANT_CAPABILITIES: Capability[] = [
+  "manage-posts",
+  "handle-threads",
+  "record-payments",
+];
 
 export function can(user: StaffUser | null, capability: Capability): boolean {
   if (!user || !user.active) return false;
   if (user.role === "admin") return true;
-  // Consultants write posts and work their threads; nothing else.
-  return capability === "manage-posts" || capability === "handle-threads";
+  // Consultants write posts, work their threads, and log payments they are
+  // told about; nothing else.
+  return CONSULTANT_CAPABILITIES.includes(capability);
 }

@@ -41,6 +41,7 @@ const company = [
   { label: "Resources", href: "/resources" },
   { label: "Contact", href: "/contact" },
   { label: "Make a Payment", href: "/pay" },
+  { label: "Affiliate Programme", href: "/affiliate-program" },
 ];
 
 const legal = [

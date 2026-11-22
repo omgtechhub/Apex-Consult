@@ -5,6 +5,11 @@ import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import { bookings, payments } from "@/db/schema";
 
+import {
+  recordCommissionForPayment,
+  reverseCommissionForPayment,
+} from "@/lib/affiliate/commissions";
+
 import { PaystackApiError, verifyTransaction } from "./paystack";
 
 /**
@@ -107,6 +112,22 @@ export async function settlePayment(
   // Already settled successfully — answer from our own record and leave the
   // gateway alone. This is the common path: a customer reloading the receipt.
   if (existing.status === "success") {
+    /**
+     * The commission hook runs on this path too, not only on first settlement.
+     *
+     * It looks redundant and is not. A payment can reach `success` and then
+     * fail to produce a commission — the affiliate tables did not exist yet,
+     * the insert hit a transient error, the affiliate was approved an hour
+     * later. Calling it here means the next webhook retry or receipt reload
+     * repairs that, instead of the commission being lost because the one
+     * moment it could have been created has passed.
+     *
+     * It is idempotent (UNIQUE on `commissions.payment_id`), so the common
+     * case — a customer reloading a receipt on an already-commissioned
+     * payment — is one indexed lookup that writes nothing.
+     */
+    await creditAffiliate(existing.id, existing.reference);
+
     return {
       state: "paid",
       reference: existing.reference,
@@ -187,6 +208,11 @@ export async function settlePayment(
   }
 
   if (settledOk) {
+    // The payment has just been confirmed by the gateway. This is where a
+    // referred payment earns its commission, and the ONLY place an online
+    // payment can — see the note on `creditAffiliate` below.
+    await creditAffiliate(existing.id, existing.reference);
+
     return {
       state: "paid",
       reference: existing.reference,
@@ -208,4 +234,114 @@ export async function settlePayment(
       ? verified.gatewayResponse
       : "This payment could not be matched to its invoice. Please contact us before trying again.",
   };
+}
+
+/* ==========================================================================
+   Affiliate commission hook
+   --------------------------------------------------------------------------
+   The seam between settlement and the affiliate programme. Deliberately the
+   ONLY seam: `settlePayment()` above is unchanged except for two calls to the
+   function below, so the settlement logic that was already working and
+   reconciling against Paystack is untouched.
+
+   WHY THE COMMISSION IS CREATED HERE AND NOWHERE ELSE
+
+   `settlePayment()` is the one function in the codebase that can move a
+   payment to `success`, and it only does so after `verifyTransaction()` has
+   asked Paystack what actually happened. So hanging the commission off this
+   point means a commission cannot exist without a verified payment behind it.
+
+   The alternatives were both worse:
+
+     - In the webhook route: the webhook is not the only settlement trigger
+       (the callback page is the one that works in development), so half of
+       all payments would earn nothing locally and nobody would notice until
+       production.
+     - In the callback page: that is a browser redirect, and the brief is
+       explicit that no commission may follow from one. It would also miss
+       every payment where the customer closed the tab.
+   ========================================================================== */
+
+/**
+ * Creates the commission for a settled payment, if one is owed.
+ *
+ * NEVER THROWS. A failure in the affiliate module must not turn a successful
+ * payment into a failed settlement: the money has moved, the customer is
+ * owed their service, and the webhook must get its 200 so Paystack stops
+ * retrying. A missed commission is recoverable by hand from the payment
+ * reference; a payment stuck in `pending` because a commission insert failed
+ * is a support ticket and a refund request.
+ *
+ * This is the same reasoning as `resolvePaymentAttribution` in
+ * `src/lib/affiliate/payment-link.ts`: the programme is additive, so it fails
+ * quietly and loudly in the log, never upward into the payment path.
+ */
+async function creditAffiliate(paymentId: string, reference: string): Promise<void> {
+  try {
+    const outcome = await recordCommissionForPayment(paymentId);
+
+    // Logged at info level only when something was actually created, so the
+    // ordinary case — a non-referred payment, or a receipt reload — stays
+    // silent instead of filling the log with "skipped: no-attribution".
+    if (outcome.state === "created") {
+      console.log(
+        `[affiliate] commission of ${outcome.amountSubunit} kobo at ${outcome.rateBps}bps recorded for ${reference}`,
+      );
+    } else if (outcome.state === "error") {
+      console.error(`[affiliate] commission error for ${reference}: ${outcome.message}`);
+    }
+  } catch (error) {
+    console.error(`[affiliate] commission hook threw for ${reference}:`, error);
+  }
+}
+
+/**
+ * Records a refund or reversal against a payment and unwinds its commission.
+ *
+ * Called from the webhook on `refund.processed` and `charge.reversed`. Both
+ * halves matter: the payment row has to show that the money went back, and the
+ * commission has to come off the affiliate's balance, because a commission on
+ * a refunded payment is a cost with no revenue behind it.
+ *
+ * `amountSubunit` is what the gateway says was refunded, which may be less
+ * than the payment — a partial refund leaves the commission on the part that
+ * was kept, handled by `recordCommissionForPayment`'s eligible-amount
+ * calculation on any later recalculation.
+ */
+export async function recordRefund(
+  reference: string,
+  amountSubunit: number | null,
+  reason: string,
+): Promise<{ ok: boolean }> {
+  const trimmed = reference.trim();
+  if (!trimmed) return { ok: false };
+
+  try {
+    const [existing] = await db
+      .select({ id: payments.id, amountSubunit: payments.amountSubunit })
+      .from(payments)
+      .where(eq(payments.reference, trimmed))
+      .limit(1);
+
+    if (!existing) return { ok: false };
+
+    await db
+      .update(payments)
+      .set({
+        refundedAt: new Date(),
+        // Falls back to the full amount: a reversal event without an explicit
+        // figure means the whole charge went back.
+        refundedAmountSubunit: amountSubunit ?? existing.amountSubunit,
+        refundReason: reason.slice(0, 1000),
+        updatedAt: new Date(),
+      })
+      .where(eq(payments.id, existing.id));
+
+    await reverseCommissionForPayment(trimmed, `Payment refunded: ${reason}`.slice(0, 500));
+
+    return { ok: true };
+  } catch (error) {
+    console.error(`[payments] could not record a refund for ${trimmed}:`, error);
+    return { ok: false };
+  }
 }

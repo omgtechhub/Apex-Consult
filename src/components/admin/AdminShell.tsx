@@ -22,6 +22,10 @@ import {
   Users,
   Activity,
   LogOut,
+  Banknote,
+  Handshake,
+  Receipt,
+  Wallet,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { spring } from "@/lib/motion";
@@ -31,6 +35,16 @@ const NAV = [
   { href: "/admin", label: "Dashboard", icon: LayoutDashboard, adminOnly: false },
   { href: "/admin/posts", label: "Blog posts", icon: FileText, adminOnly: false },
   { href: "/admin/threads", label: "Client messages", icon: MessagesSquare, adminOnly: false },
+  /**
+   * Affiliate programme. `/admin/affiliates/payments` is listed separately and
+   * is NOT admin-only, because a consultant may record an offline payment they
+   * were told about on WhatsApp — only an administrator may verify it. The
+   * routes themselves re-check this server-side; see `src/lib/auth.ts`.
+   */
+  { href: "/admin/affiliates/payments", label: "Offline payments", icon: Banknote, adminOnly: false },
+  { href: "/admin/affiliates", label: "Affiliates", icon: Handshake, adminOnly: true },
+  { href: "/admin/affiliates/commissions", label: "Commissions", icon: Receipt, adminOnly: true },
+  { href: "/admin/affiliates/withdrawals", label: "Withdrawals", icon: Wallet, adminOnly: true },
   { href: "/admin/comments", label: "Comments", icon: MessageSquareText, adminOnly: true },
   { href: "/admin/testimonials", label: "Testimonials", icon: Quote, adminOnly: true },
   { href: "/admin/staff", label: "Staff", icon: Users, adminOnly: true },
@@ -48,12 +62,37 @@ export function AdminShell({
   const isAdmin = user.role === "admin";
   const items = NAV.filter((n) => !n.adminOnly || isAdmin);
 
+  /**
+   * Which nav item is current: the LONGEST matching prefix, not every match.
+   *
+   * The affiliate programme introduced nested routes — `/admin/affiliates` sits
+   * above `/admin/affiliates/commissions` — and a plain `startsWith` test marks
+   * both as active on the child route. That is not just a cosmetic double
+   * highlight: both would render the `layoutId="admin-nav-active"` indicator,
+   * and Framer Motion cannot animate one shared layout id between two
+   * simultaneously mounted elements, so the pill jumps or disappears.
+   *
+   * Computing the single best match once, here, fixes it for every current and
+   * future nested section rather than special-casing these three routes.
+   */
+  const activeHref = items
+    .filter((item) =>
+      item.href === "/admin"
+        ? pathname === "/admin"
+        : pathname === item.href || pathname.startsWith(`${item.href}/`),
+    )
+    .sort((a, b) => b.href.length - a.href.length)[0]?.href;
+
   return (
     <div className="min-h-screen bg-canvas">
-      <div className="mx-auto flex max-w-[1500px] gap-8 px-4 py-8 sm:px-6 lg:px-8">
+      {/* Clears the site nav, which is `fixed top-0` and `h-16 lg:h-20` and so
+          overlays the page rather than pushing it down. Identical to the
+          affiliate shell, and to the `pt-24 lg:pt-32` every canvas page uses. */}
+      <div className="mx-auto flex max-w-[1500px] gap-8 px-4 pb-16 pt-24 sm:px-6 lg:px-8 lg:pt-32">
         {/* Sidebar */}
         <aside className="hidden w-60 shrink-0 lg:block">
-          <div className="sticky top-8">
+          {/* Sticks below the nav, not under it. */}
+          <div className="sticky top-28">
             <Link href="/" className="mb-8 flex items-center gap-2.5">
               <Image src="/logo.png" alt="" width={32} height={32} className="h-8 w-8 object-contain" />
               <div>
@@ -66,10 +105,7 @@ export function AdminShell({
 
             <nav className="space-y-1" aria-label="Admin sections">
               {items.map((item) => {
-                const active =
-                  item.href === "/admin"
-                    ? pathname === "/admin"
-                    : pathname.startsWith(item.href);
+                const active = item.href === activeHref;
                 return (
                   <Link
                     key={item.href}
@@ -118,7 +154,15 @@ export function AdminShell({
               <Link
                 key={item.href}
                 href={item.href}
-                className="whitespace-nowrap rounded-full border border-ink-200 bg-surface px-3.5 py-2 text-xs font-medium text-ink-600"
+                aria-current={item.href === activeHref ? "page" : undefined}
+                className={cn(
+                  "whitespace-nowrap rounded-full border px-3.5 py-2 text-xs font-medium transition-colors",
+                  // The mobile switcher had no current-item state at all, so on
+                  // a phone there was nothing to say which section you were in.
+                  item.href === activeHref
+                    ? "border-brand-500/40 bg-brand-50 text-brand-500"
+                    : "border-ink-200 bg-surface text-ink-600",
+                )}
               >
                 {item.label}
               </Link>

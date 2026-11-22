@@ -4,6 +4,7 @@ import "./globals.css";
 import { Navigation } from "@/components/layout/Navigation";
 import { Footer } from "@/components/layout/Footer";
 import { WhatsAppFloat } from "@/components/ui/WhatsAppFloat";
+import { AffiliateFloat } from "@/components/affiliate/AffiliateFloat";
 import { SmoothScrollProvider } from "@/components/motion/SmoothScrollProvider";
 import { ScrollProgress } from "@/components/motion/ScrollProgress";
 import {
@@ -266,7 +267,12 @@ export default function RootLayout({
           <Navigation />
           <main id="main">{children}</main>
           <Footer />
+          {/* Bottom-right at z-50. */}
           <WhatsAppFloat />
+          {/* Bottom-left at z-40, and only after the visitor has read a
+              little. The two floats deliberately take opposite corners and
+              different layers — see the note in AffiliateFloat. */}
+          <AffiliateFloat />
         </SmoothScrollProvider>
       </body>
     </html>

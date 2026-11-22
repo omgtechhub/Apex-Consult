@@ -9,7 +9,15 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint .",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "affiliates:migrate": "node scripts/migrate-affiliates.mjs",
+    "affiliates:migrate:approval": "node scripts/migrate-auto-approval.mjs",
+    "affiliates:check:approval": "node scripts/migrate-auto-approval.mjs --check",
+    "affiliates:check": "node scripts/migrate-affiliates.mjs --check",
+    "affiliates:status": "node scripts/affiliate-status.mjs",
+    "affiliates:test": "node scripts/affiliate-selftest.mjs",
+    "affiliates:test:screen": "node scripts/affiliate-screen-test.mjs",
+    "affiliates:seed": "node scripts/affiliate-seed-demo.mjs"
   },
   "dependencies": {
     "@gsap/react": "^2.1.2",
