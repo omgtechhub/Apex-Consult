@@ -14,6 +14,7 @@
 import { useFormStatus } from "react-dom";
 import { Loader2, Save, CheckCircle2 } from "lucide-react";
 import Link from "next/link";
+import { ThumbnailPicker } from "./ThumbnailPicker";
 
 type PostFields = {
   title: string;
@@ -24,18 +25,6 @@ type PostFields = {
   coverImage: string;
   published: boolean;
 };
-
-const COVERS = [
-  "student-focus",
-  "graduates-joy",
-  "peer-review",
-  "graduates-group",
-  "library-desks",
-  "caps-sky",
-  "reading-room",
-  "study-group",
-  "hero-library",
-];
 
 function Submit({ label }: { label: string }) {
   const { pending } = useFormStatus();
@@ -166,16 +155,18 @@ export function PostEditor({
               ))}
             </datalist>
 
-            <label htmlFor="coverImage" className={`${label} mt-4`}>Cover image</label>
-            <select id="coverImage" name="coverImage" defaultValue={post?.coverImage} className={field}>
-              <option value="">None</option>
-              {COVERS.map((c) => (
-                <option key={c} value={c}>{c}</option>
-              ))}
-            </select>
-            <p className="mt-1.5 text-xs text-ink-500">
-              Files in <code>/public/images</code>. Upload support comes later.
-            </p>
+          </div>
+
+          <div className="rounded-2xl border border-ink-200/60 bg-surface p-5">
+            {/*
+              Was a <select> of nine filenames, with help text reading "Upload
+              support comes later". An editor could not see what they were
+              picking and could not use their own artwork at all. The picker
+              submits the same single `coverImage` string the server actions
+              already read, so nothing downstream changed — see the note at the
+              top of ThumbnailPicker.
+            */}
+            <ThumbnailPicker defaultValue={post?.coverImage ?? ""} />
           </div>
         </aside>
       </div>

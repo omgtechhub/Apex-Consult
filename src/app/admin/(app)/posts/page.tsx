@@ -1,10 +1,12 @@
 import Link from "next/link";
+import Image from "next/image";
 import { revalidatePath } from "next/cache";
 import { desc, eq } from "drizzle-orm";
 import { Plus, Pencil } from "lucide-react";
 import { db } from "@/db";
 import { posts, activityLog } from "@/db/schema";
 import { getStaffUser, can } from "@/lib/auth";
+import { adminThumbnail } from "@/lib/media";
 
 export const metadata = { title: "Blog posts" };
 
@@ -107,6 +109,30 @@ export default async function AdminPostsPage({
           <ul className="divide-y divide-ink-200/60">
             {rows.map((p) => (
               <li key={p.id} className="flex flex-wrap items-center gap-4 px-5 py-4">
+                {/* A cover thumbnail, so the list answers "which post is
+                    that?" the way a reader would recognise it — and so a post
+                    that is missing a cover is obvious at a glance rather than
+                    discovered on the public index. */}
+                <div className="relative h-11 w-16 shrink-0 overflow-hidden rounded-lg border border-ink-200 bg-ink-100">
+                  {(() => {
+                    const thumb = adminThumbnail(p.coverImage);
+                    return thumb ? (
+                      <Image
+                        src={thumb.src}
+                        alt=""
+                        fill
+                        sizes="64px"
+                        unoptimized={thumb.unoptimized}
+                        className="object-cover"
+                      />
+                    ) : (
+                      <span className="grid h-full w-full place-items-center text-[9px] font-medium uppercase tracking-wide text-ink-400">
+                        None
+                      </span>
+                    );
+                  })()}
+                </div>
+
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
                     <span

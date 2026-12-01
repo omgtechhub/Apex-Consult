@@ -1,5 +1,6 @@
 import type { MetadataRoute } from "next";
 import { absoluteUrl } from "@/lib/seo";
+import { getPostSummaries } from "@/lib/blog";
 
 /**
  * sitemap.xml
@@ -8,7 +9,16 @@ import { absoluteUrl } from "@/lib/seo";
  * their content from different places and only one of them is trustworthy:
  *
  *   /services/[slug] — `serviceData`, a literal in the page module. Stable.
- *   /blog/[slug]     — the `posts` literal in blog/page.tsx. Stable.
+ *   /blog/[slug]     — `getPostSummaries()`, the same read the blog itself
+ *                      uses. Previously this was a hand-copied list of slugs
+ *                      "mirroring the `posts` literal in blog/page.tsx",
+ *                      which is a guarantee no file can keep: the literal is
+ *                      gone, posts are now editable through /admin/posts, and
+ *                      a duplicated list would have gone stale the first time
+ *                      anyone published anything. Each entry carries the
+ *                      post's real `lastModified` instead of "now", which is
+ *                      the field a crawler actually uses to decide whether to
+ *                      refetch.
  *   /scholarships/[slug] — the Pipeline API, which currently publishes nothing
  *                          and is served from the curated fallback. Listing
  *                          those URLs would advertise pages whose content can
@@ -65,19 +75,9 @@ const SERVICE_SLUGS = [
   "assignments",
 ];
 
-/** Mirrors the `posts` literal in src/app/blog/page.tsx. */
-const BLOG_SLUGS = [
-  "how-to-write-a-perfect-research-proposal",
-  "chevening-scholarship-guide-nigerians",
-  "spss-data-analysis-beginners",
-  "statement-of-purpose-tips",
-  "avoid-plagiarism-academic-writing",
-  "uk-student-visa-guide",
-  "literature-review-guide",
-  "academic-cv-writing",
-];
+export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
+  const posts = await getPostSummaries();
 
-export default function sitemap(): MetadataRoute.Sitemap {
   return [
     ...CORE.map(([path, priority, changeFrequency]) => ({
       url: absoluteUrl(path),
@@ -93,11 +93,18 @@ export default function sitemap(): MetadataRoute.Sitemap {
       priority: 0.8,
     })),
 
-    ...BLOG_SLUGS.map((slug) => ({
-      url: absoluteUrl(`/blog/${slug}`),
+    {
+      url: absoluteUrl("/blog/rss.xml"),
       lastModified: now,
+      changeFrequency: "weekly" as const,
+      priority: 0.3,
+    },
+
+    ...posts.map((post) => ({
+      url: absoluteUrl(`/blog/${post.slug}`),
+      lastModified: new Date(`${post.updated ?? post.date}T00:00:00Z`),
       changeFrequency: "monthly" as const,
-      priority: 0.6,
+      priority: post.featured ? 0.7 : 0.6,
     })),
 
     ...LEGAL.map((path) => ({

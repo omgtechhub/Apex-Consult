@@ -17,7 +17,10 @@
     "affiliates:status": "node scripts/affiliate-status.mjs",
     "affiliates:test": "node scripts/affiliate-selftest.mjs",
     "affiliates:test:screen": "node scripts/affiliate-screen-test.mjs",
-    "affiliates:seed": "node scripts/affiliate-seed-demo.mjs"
+    "affiliates:seed": "node scripts/affiliate-seed-demo.mjs",
+    "media:migrate": "node scripts/migrate-media.mjs",
+    "media:check": "node scripts/migrate-media.mjs --check",
+    "pwa:icons": "node scripts/pwa/make-icons.mjs"
   },
   "dependencies": {
     "@gsap/react": "^2.1.2",

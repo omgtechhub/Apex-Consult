@@ -7,6 +7,8 @@ import { WhatsAppFloat } from "@/components/ui/WhatsAppFloat";
 import { AffiliateFloat } from "@/components/affiliate/AffiliateFloat";
 import { SmoothScrollProvider } from "@/components/motion/SmoothScrollProvider";
 import { ScrollProgress } from "@/components/motion/ScrollProgress";
+import { ServiceWorkerRegistrar } from "@/components/pwa/ServiceWorkerRegistrar";
+import { InstallPrompt } from "@/components/pwa/InstallPrompt";
 import {
   SITE_URL,
   SITE_NAME,
@@ -130,6 +132,39 @@ export const metadata: Metadata = {
       "max-image-preview": "large",
       "max-snippet": -1,
     },
+  },
+
+  /**
+   * iOS install metadata.
+   * --------------------------------------------------------------------------
+   * `src/app/manifest.ts` covers Android and desktop, and Next emits the
+   * `<link rel="manifest">` for it from the file convention — there is no tag
+   * for it here, deliberately, so the URL cannot drift.
+   *
+   * Safari on iOS still ignores most of the manifest and reads these legacy
+   * `apple-mobile-web-app-*` meta tags instead. Without them an "Add to Home
+   * Screen" install on an iPhone opens in a normal Safari tab with the address
+   * bar visible, which is the one thing installing was meant to remove.
+   *
+   * `statusBarStyle: "default"` rather than `black-translucent`: translucent
+   * makes the web content run *under* the status bar, and this site's fixed
+   * header is not laid out for that — the nav would sit beneath the clock.
+   */
+  appleWebApp: {
+    capable: true,
+    title: "Altivance",
+    statusBarStyle: "default",
+  },
+  applicationName: SITE_NAME,
+  formatDetection: {
+    // Stops iOS auto-linkifying strings in article prose that merely look like
+    // a phone number, a date or an address — "2,800 hours", "28 days",
+    // "+234-708…" inside a sentence — into blue text that opens the dialler or
+    // the calendar. The site's real `tel:` links are explicit anchors and are
+    // unaffected by this; only Safari's guessing is turned off.
+    telephone: false,
+    date: false,
+    address: false,
   },
 };
 
@@ -273,6 +308,15 @@ export default function RootLayout({
               little. The two floats deliberately take opposite corners and
               different layers — see the note in AffiliateFloat. */}
           <AffiliateFloat />
+
+          {/* PWA. The registrar renders nothing and only registers in
+              production; the prompt sits at z-[55] and is positioned to clear
+              both floats above rather than cover them. Both are mounted here
+              rather than in a page so an install can be offered from anywhere
+              on the site — and both are inside the provider only because
+              everything else is; neither reads scroll state. */}
+          <ServiceWorkerRegistrar />
+          <InstallPrompt />
         </SmoothScrollProvider>
       </body>
     </html>

@@ -1,154 +1,154 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { Rss } from "lucide-react";
 import { Reveal, Stagger, StaggerItem } from "@/components/motion/Reveal";
 import { PageHero } from "@/components/layout/PageHero";
 import { TextReveal } from "@/components/motion/TextReveal";
-import { BlogExplorer, type Post } from "@/components/blog/BlogExplorer";
-import { NewsletterForm } from "@/components/blog/NewsletterForm";
-
 import { SoftBreak } from "@/components/ui/SoftBreak";
+import { BlogIndex } from "@/components/blog/BlogIndex";
+import { NewsletterForm } from "@/components/blog/NewsletterForm";
+import { categoriesFor, getPostSummaries } from "@/lib/blog";
+import { SITE_NAME, absoluteUrl } from "@/lib/seo";
+
 export const metadata: Metadata = {
   title: "Blog",
   description:
-    "Expert tips on academic writing, research, study abroad, scholarships, and career development from Altivance Academic Consultancy.",
+    "Practical guidance on research, academic writing, scholarships, study abroad and data analysis — written by the consultants who do this work every day.",
+  alternates: {
+    canonical: "./",
+    types: { "application/rss+xml": [{ url: "/blog/rss.xml", title: `${SITE_NAME} — Blog` }] },
+  },
 };
 
-const posts: Post[] = [
-  {
-    slug: "how-to-write-a-perfect-research-proposal",
-    cover: "student-focus",
-    title: "How to Write a Perfect Research Proposal in 2025",
-    excerpt: "A step-by-step guide to crafting a compelling research proposal that gets approved by your supervisor on the first submission.",
-    category: "Research",
-    readTime: 8,
-    date: "January 15, 2025",
-    featured: true,
-  },
-  {
-    slug: "chevening-scholarship-guide-nigerians",
-    cover: "graduates-joy",
-    title: "The Complete Chevening Scholarship Guide for Nigerian Students",
-    excerpt: "Everything you need to know about applying for and winning the prestigious Chevening Scholarship from Nigeria.",
-    category: "Scholarships",
-    readTime: 12,
-    date: "January 10, 2025",
-    featured: true,
-  },
-  {
-    slug: "spss-data-analysis-beginners",
-    cover: "peer-review",
-    title: "SPSS Data Analysis for Beginners: A Complete Guide",
-    excerpt: "Demystifying SPSS for students. Learn the essential analyses needed for most academic research projects.",
-    category: "Data Analysis",
-    readTime: 10,
-    date: "January 5, 2025",
-    featured: false,
-  },
-  {
-    slug: "statement-of-purpose-tips",
-    cover: "graduates-group",
-    title: "10 SOP Mistakes That Cost Students Admission (And How to Fix Them)",
-    excerpt: "Our admissions expert reveals the most common Statement of Purpose errors Nigerian students make when applying abroad.",
-    category: "Study Abroad",
-    readTime: 7,
-    date: "December 28, 2024",
-    featured: false,
-  },
-  {
-    slug: "avoid-plagiarism-academic-writing",
-    cover: "library-desks",
-    title: "How to Avoid Plagiarism in Your Academic Writing",
-    excerpt: "A practical guide to proper citation, paraphrasing, and maintaining academic integrity in your research.",
-    category: "Academic Writing",
-    readTime: 6,
-    date: "December 20, 2024",
-    featured: false,
-  },
-  {
-    slug: "uk-student-visa-guide",
-    cover: "caps-sky",
-    title: "UK Student Visa Application Guide 2025 for Nigerians",
-    excerpt: "A complete, updated guide to the UK Student Visa application process — documents, biometrics, and common pitfalls.",
-    category: "Study Abroad",
-    readTime: 15,
-    date: "December 15, 2024",
-    featured: false,
-  },
-  {
-    slug: "literature-review-guide",
-    cover: "reading-room",
-    title: "How to Write a Literature Review That Impresses Your Committee",
-    excerpt: "Master the art of literature review writing with this comprehensive guide from structuring to critical analysis.",
-    category: "Research",
-    readTime: 9,
-    date: "December 10, 2024",
-    featured: false,
-  },
-  {
-    slug: "academic-cv-writing",
-    cover: "study-group",
-    title: "Academic CV vs. Professional CV: What Nigerian Graduates Must Know",
-    excerpt: "The key differences between academic and professional CVs and how to tailor yours for maximum impact.",
-    category: "Career",
-    readTime: 5,
-    date: "December 5, 2024",
-    featured: false,
-  },
-];
+/**
+ * ISR. The index is a database read merged with bundled content, and neither
+ * changes often — but /admin/posts calls `revalidatePath("/blog")` on publish,
+ * so an editor's post appears immediately rather than waiting out this window.
+ * The window is the backstop for anything that bypasses the admin UI.
+ *
+ * It is a LITERAL and not `BLOG_REVALIDATE_SEC`: Next resolves segment config
+ * exports by static analysis at build time and cannot follow an imported
+ * binding, so referencing the constant fails the build with "Invalid segment
+ * configuration export detected". Keep the two in step by hand.
+ */
+export const revalidate = 300;
 
-const categories = ["All", "Research", "Scholarships", "Study Abroad", "Data Analysis", "Academic Writing", "Career"];
+export default async function BlogPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ q?: string; category?: string }>;
+}) {
+  const [{ q, category }, posts] = await Promise.all([searchParams, getPostSummaries()]);
 
-export default function BlogPage() {
+  const categories = categoriesFor(posts);
+
+  /**
+   * Blog-level structured data.
+   *
+   * `Blog` with an `itemListElement` of `BlogPosting` stubs is what gets this
+   * surface eligible for article-rich results. Each entry carries only what is
+   * true from the summary — the full `BlogPosting` with body and author lives
+   * on the article page, and duplicating a partial copy here would risk the
+   * two disagreeing.
+   */
+  const jsonLd = {
+    "@context": "https://schema.org",
+    "@type": "Blog",
+    "@id": absoluteUrl("/blog#blog"),
+    name: `${SITE_NAME} — Blog`,
+    description:
+      "Practical guidance on research, academic writing, scholarships, study abroad and data analysis.",
+    url: absoluteUrl("/blog"),
+    publisher: { "@type": "EducationalOrganization", name: SITE_NAME, url: absoluteUrl("/") },
+    blogPost: posts.slice(0, 20).map((post) => ({
+      "@type": "BlogPosting",
+      headline: post.title,
+      description: post.excerpt,
+      url: absoluteUrl(`/blog/${post.slug}`),
+      datePublished: post.date,
+      ...(post.updated ? { dateModified: post.updated } : {}),
+      image: absoluteUrl(post.cover.src),
+      author: { "@type": "Person", name: post.author.name },
+      keywords: post.tags.join(", "),
+    })),
+  };
+
   return (
-    <div className="bg-canvas min-h-screen">
+    <div className="min-h-screen bg-canvas">
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
+      />
+
       <PageHero image="library-desks">
-        <div className="max-w-[1400px] mx-auto px-4 sm:px-6 lg:px-8">
-        {/* Breadcrumb */}
-        <Reveal choreography="fade" duration={0.4}>
-          <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-xs text-ink-400 mb-10">
-            <Link href="/" className="hover:text-brand-500 transition-colors duration-200 ease-standard">Home</Link>
-            <span>/</span>
-            <span className="text-white">Blog</span>
-          </nav>
-        </Reveal>
+        <div className="mx-auto max-w-[1400px] px-4 sm:px-6 lg:px-8">
+          <Reveal choreography="fade" duration={0.4}>
+            <nav aria-label="Breadcrumb" className="mb-10 flex items-center gap-2 text-xs text-ink-400">
+              <Link
+                href="/"
+                className="transition-colors duration-200 ease-standard hover:text-brand-500"
+              >
+                Home
+              </Link>
+              <span aria-hidden="true">/</span>
+              <span className="text-white">Blog</span>
+            </nav>
+          </Reveal>
 
-        {/* Header */}
-        <Stagger className="max-w-2xl mb-14" each={0.09}>
-          <StaggerItem choreography="blurRise">
-            <div className="flex items-center gap-2 mb-4">
-              <div className="w-8 h-px bg-gradient-to-r from-brand-500 to-transparent" />
-              <span className="text-brand-500 text-xs font-bold tracking-[0.2em] uppercase">Insights</span>
-            </div>
-          </StaggerItem>
+          <Stagger className="mb-14 max-w-2xl" each={0.09}>
+            <StaggerItem choreography="blurRise">
+              <div className="mb-4 flex items-center gap-2">
+                <div className="h-px w-8 bg-gradient-to-r from-brand-500 to-transparent" />
+                <span className="text-xs font-bold uppercase tracking-[0.2em] text-brand-500">
+                  Insights
+                </span>
+              </div>
+            </StaggerItem>
 
-          <StaggerItem choreography="fade">
-            <h1 className="text-[clamp(2rem,4vw,3.5rem)] font-black font-display text-white leading-tight mb-4 text-balance">
-              Academic insights
-              <SoftBreak />
-              <TextReveal
-                text="worth reading."
-                mode="line"
-                delay={0.12}
-                className="bg-gradient-to-br from-brand-400 via-brand-500 to-brand-700 bg-clip-text text-transparent"
-              />
-            </h1>
-          </StaggerItem>
+            <StaggerItem choreography="fade">
+              <h1 className="mb-4 text-balance font-display text-[clamp(2rem,4vw,3.5rem)] font-black leading-tight text-white">
+                Academic insights
+                <SoftBreak />
+                <TextReveal
+                  text="worth reading."
+                  mode="line"
+                  delay={0.12}
+                  className="bg-gradient-to-br from-brand-400 via-brand-500 to-brand-700 bg-clip-text text-transparent"
+                />
+              </h1>
+            </StaggerItem>
 
-          <StaggerItem choreography="blurRise" as="p" className="text-ink-300 leading-relaxed">
-            Expert tips on academic writing, research methodology, study abroad, scholarships,
-            and career development — written by our team of PhDs and specialists.
-          </StaggerItem>
-        </Stagger>
+            <StaggerItem choreography="blurRise" as="p" className="leading-relaxed text-ink-300">
+              Research methodology, academic writing, scholarships, study abroad and data
+              analysis — written by the PhDs and specialists who do this work every day, and
+              kept specific enough to act on.
+            </StaggerItem>
+          </Stagger>
         </div>
       </PageHero>
 
-      <div className="max-w-[1400px] mx-auto px-4 sm:px-6 lg:px-8 py-16 lg:py-20">
-
-        {/* Filtering and the post grids are interactive, so they live in a
-            client component. The page stays a server component for metadata. */}
-        <BlogExplorer posts={posts} categories={categories} />
+      <div className="mx-auto max-w-[1400px] px-4 py-16 sm:px-6 lg:px-8 lg:py-20">
+        <BlogIndex
+          posts={posts}
+          categories={categories}
+          /* Seeded from the URL so a shared `?q=…&category=…` link opens
+             already filtered, and a refresh keeps the reader where they were.
+             The component owns the state from there. */
+          initialQuery={q ?? ""}
+          initialCategory={category ?? "All"}
+        />
 
         <NewsletterForm />
+
+        <div className="mt-10 flex justify-center">
+          <a
+            href="/blog/rss.xml"
+            className="group inline-flex items-center gap-2 text-xs font-medium text-ink-500 transition-colors duration-200 ease-standard hover:text-brand-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:ring-offset-2 focus-visible:ring-offset-canvas"
+          >
+            <Rss className="h-3.5 w-3.5" aria-hidden="true" />
+            Subscribe by RSS
+          </a>
+        </div>
       </div>
     </div>
   );

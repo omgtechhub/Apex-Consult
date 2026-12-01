@@ -10,6 +10,7 @@ import {
   uuid,
   jsonb,
   index,
+  customType,
 } from "drizzle-orm/pg-core";
 
 // ─── Contacts / Leads ─────────────────────────────────────────────────────────
@@ -72,6 +73,60 @@ export const posts = pgTable("posts", {
   featuredAt: timestamp("featured_at"),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+/* ==========================================================================
+   Uploaded media
+   --------------------------------------------------------------------------
+   Blog thumbnails uploaded through /admin/posts, stored as bytes in Postgres
+   and served by `/api/media/[id]`.
+
+   WHY IN THE DATABASE AND NOT ON DISK
+   The site runs on Vercel, where the filesystem is read-only at runtime —
+   `fs.writeFile("public/images/…")` cannot work there, and the failure would
+   only appear in production. The alternatives were a blob service (a new
+   dependency, a new token, a new bill) or this. For thumbnails that are
+   compressed client-side to a couple of hundred kilobytes before they are
+   ever sent, the database is the simpler correct answer: one storage system,
+   one backup, one access-control model, and it works identically on XAMPP and
+   on Vercel.
+
+   `bytea` rather than base64 text: base64 is 33% larger on the wire and in
+   storage, and `pg` already round-trips Buffers natively.
+
+   WHAT STOPS THIS BECOMING A PROBLEM
+   Uploads are staff-only, capped server-side, and compressed before upload —
+   see `src/lib/image-compress.ts` and the route. If the library ever outgrows
+   Postgres, `url` is the only thing the rest of the app knows about, so moving
+   to object storage means changing this table and the one route that serves
+   it.
+   ========================================================================== */
+export const media = pgTable("media", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  /** Original filename, for the admin library listing only. Never used in a path. */
+  filename: varchar("filename", { length: 255 }).notNull(),
+  /** Always the post-compression type — "image/webp" in practice. */
+  mimeType: varchar("mime_type", { length: 64 }).notNull(),
+  width: integer("width").notNull(),
+  height: integer("height").notNull(),
+  /** Byte length of `data`. Stored so the library can be listed without reading blobs. */
+  size: integer("size").notNull(),
+  /** Size before client-side compression, so the admin UI can show what it saved. */
+  originalSize: integer("original_size"),
+  /**
+   * A tiny blurred preview, inlined as a data URL.
+   *
+   * Generated during compression from a ~16px render of the same image, so
+   * uploaded covers get the same `placeholder="blur"` treatment as the curated
+   * photographs in `/public/images` — without which an uploaded thumbnail pops
+   * in against an empty grey box while every bundled one fades up.
+   */
+  blurDataUrl: text("blur_data_url"),
+  data: customType<{ data: Buffer; driverData: Buffer }>({
+    dataType: () => "bytea",
+  })("data").notNull(),
+  uploadedBy: uuid("uploaded_by").references(() => users.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at").defaultNow(),
 });
 
 // ─── FAQ ──────────────────────────────────────────────────────────────────────
