@@ -57,6 +57,29 @@ export const metadata: Metadata = {
  * Unbenchmarked lines, set by scaling from neighbours because no surveyed
  * competitor publishes them: academic CV, defence slide deck.
  */
+/*
+ * WHY ALL THREE CTAs POINT AT /services/project-writing, NOT /book
+ * ----------------------------------------------------------------------------
+ * These three cards are the undergraduate, master's and PhD tiers of ONE
+ * service — project writing. Someone who has read a price and pressed the
+ * button has already decided; sending them to the consultation form asks them
+ * to start a conversation instead, and there is no way to pay from there.
+ *
+ * The service page is where the money can actually change hands: it carries
+ * "Pay for This Service", which goes to `/pay` pre-filled via
+ * `payHrefForService("project-writing")`. So the button now lands on the one
+ * page that can complete the transaction, and the consultation route is still
+ * one click away from it for anyone who wants to talk first.
+ *
+ * The "Get Custom Quote" CTA at the foot of this page still goes to /book,
+ * and should: that one is explicitly asking for a conversation.
+ *
+ * The labels are all "Get Started" for the same reason. "Book Now" and "Book
+ * Consultation" described the old destination, and a button whose words
+ * promise a booking should not open a service page — three tiers of the same
+ * purchase should also not offer three different verbs, which reads as three
+ * different commitments.
+ */
 const plans = [
   {
     name: "Undergraduate",
@@ -74,7 +97,7 @@ const plans = [
       "4–6 week delivery",
     ],
     cta: "Get Started",
-    href: "/book",
+    href: "/services/project-writing",
   },
   {
     name: "Master's",
@@ -92,8 +115,8 @@ const plans = [
       "Defence preparation session",
       "8–12 week delivery",
     ],
-    cta: "Book Now",
-    href: "/book",
+    cta: "Get Started",
+    href: "/services/project-writing",
   },
   {
     name: "PhD",
@@ -111,8 +134,8 @@ const plans = [
       "Defence coaching",
       "6 months post-submission support",
     ],
-    cta: "Book Consultation",
-    href: "/book",
+    cta: "Get Started",
+    href: "/services/project-writing",
   },
 ];
 
