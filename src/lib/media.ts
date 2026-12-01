@@ -15,13 +15,28 @@
 /** Postgres `undefined_table`. The table has not been created yet. */
 const UNDEFINED_TABLE = "42P01";
 
+/**
+ * WALKS THE `cause` CHAIN — this is not defensive padding.
+ *
+ * Drizzle does not rethrow the driver's error: it wraps it in a
+ * `DrizzleQueryError` carrying the original as `cause`, so the `code` the
+ * driver set is one level down. Checking only the top-level object therefore
+ * never matched, and the first live request for an uploaded image returned a
+ * bare 500 instead of the 404 this is here to produce. Caught by curling the
+ * deployed route rather than by any type error.
+ *
+ * Bounded to a few links so a self-referential cause cannot spin.
+ */
 export function isMissingMediaTable(error: unknown): boolean {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    (error as { code?: unknown }).code === UNDEFINED_TABLE
-  );
+  let current: unknown = error;
+
+  for (let depth = 0; depth < 5 && current; depth++) {
+    if (typeof current !== "object") return false;
+    if ((current as { code?: unknown }).code === UNDEFINED_TABLE) return true;
+    current = (current as { cause?: unknown }).cause;
+  }
+
+  return false;
 }
 
 export const MEDIA_SETUP_MESSAGE =
